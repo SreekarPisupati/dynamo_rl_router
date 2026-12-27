@@ -1,0 +1,62 @@
+diff --git a/lib/kv-router/src/lib.rs b/lib/kv-router/src/lib.rs
+index 0000000..1111111 100644
+--- a/lib/kv-router/src/lib.rs
++++ b/lib/kv-router/src/lib.rs
+@@ -1,3 +1,6 @@
+ pub mod protocols;
+ pub mod radix_tree;
+ pub mod scheduler;
++pub mod straggler_scoring;
++
++pub use straggler_scoring::{select_straggler_aware_worker, StragglerRouterConfig, WorkerScoreInput};
+diff --git a/lib/kv-router/src/straggler_scoring.rs b/lib/kv-router/src/straggler_scoring.rs
+new file mode 100644
+index 0000000..2222222
+--- /dev/null
++++ b/lib/kv-router/src/straggler_scoring.rs
+@@ -0,0 +1,45 @@
++//! Straggler-aware KV scoring extension for NVIDIA Dynamo `lib/kv-router`.
++use std::collections::BTreeMap;
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct StragglerRouterConfig {
++    pub lambda_cache: f64,
++    pub lambda_queue: f64,
++    pub lambda_group: f64,
++}
++
++impl Default for StragglerRouterConfig {
++    fn default() -> Self {
++        Self { lambda_cache: 1.0, lambda_queue: 0.35, lambda_group: 0.85 }
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct WorkerScoreInput {
++    pub worker_id: u64,
++    pub overlap_blocks: usize,
++    pub queue_load_norm: f64,
++}
++
++pub fn select_straggler_aware_worker(
++    candidates: &[WorkerScoreInput],
++    total_blocks: usize,
++    group_pressure: Option<f64>,
++    cfg: StragglerRouterConfig,
++) -> Option<u64> {
++    if candidates.is_empty() { return None; }
++    let denom = total_blocks.max(1) as f64;
++    let p_tail = group_pressure.unwrap_or(0.0).clamp(0.0, 1.0);
++    let min_q = candidates.iter().map(|c| c.queue_load_norm).fold(f64::INFINITY, f64::min);
++    let mut ordered: BTreeMap<u64, f64> = BTreeMap::new();
++    for c in candidates {
++        let c_saved = (c.overlap_blocks as f64) / denom;
++        let q_excess = (c.queue_load_norm - min_q).max(0.0);
++        let score = cfg.lambda_cache * c_saved - (cfg.lambda_queue + cfg.lambda_group * p_tail) * q_excess;
++        ordered.insert(c.worker_id, score);
++    }
++    ordered
++        .into_iter()
++        .max_by(|(id_a, sc_a), (id_b, sc_b)| sc_a.total_cmp(sc_b).then_with(|| id_b.cmp(id_a)))
++        .map(|(id, _)| id)
++}

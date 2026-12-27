@@ -1,0 +1,10 @@
+{
+  "tag": "Analytical/Simulated",
+  "step_flush_count": 1,
+  "step_flush_spike_ms": 112.2,
+  "sigkill_failover_events": 1,
+  "sigkill_failover_recovery_s": 0.25,
+  "agg4_cache_sticky_p99_ms": 1228735.2,
+  "agg4_straggler_aware_p99_ms": 654735.6,
+  "p99_reduction_pct": 46.71
+}
