@@ -1,0 +1,9 @@
+[aikosh-5g] Running standalone Rust unit tests on rust/straggler_scoring.rs...
+
+running 2 tests
+test tests::test_cache_affinity_wins_at_group_start_and_queue_wins_at_tail ... ok
+test tests::test_zero_or_none_group_pressure_equivalence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[aikosh-5g] Note: /home/aikosh/dynamo not found; clone ai-dynamo/dynamo to run full workspace cargo test.
