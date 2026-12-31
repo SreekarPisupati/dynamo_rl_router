@@ -303,8 +303,8 @@ def run_all_sweeps(out_dir: Path, seed: int = 42, seed_count: int = 3) -> dict:
         "# P3 Simulation & Pareto Sweep Summary",
         "",
         f"> **Evidence Tag:** All numbers below are **Analytical/Simulated** "
-        f"(local discrete-event FPM/Mocker, {seed_count} seeds, median across seeds for latency). "
-        "Live GPU calibration lives in scripts/aikosh_20g_live_cal.sh and has not been run yet.",
+        f"(local discrete-event FPM/prefix-cache simulator, {seed_count} seeds, median across seeds for latency). "
+        "Live GPU FPM calibration is pending; scripts/aikosh_20g_live_cal.sh holds an unrun 2-worker vLLM lifecycle/SIGKILL script.",
         "",
         "## Headline results",
         "",

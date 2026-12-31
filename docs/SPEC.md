@@ -6,7 +6,7 @@ In group-based RL rollouts (e.g., GRPO with $G \in \{8, 16, 32\}$ rollouts per p
 2. **Naive load balancing (round-robin / least-loaded)** destroys prefix cache hits, inflating prefill compute and TTFT.
 3. **Synchronous step-boundary weight updates** invalidate stale KV blocks across workers (`pause → weight refresh → KV flush → resume`), causing post-refresh TTFT spikes and radix-tree cold-start transients.
 
-Project 3 builds a **Mooncake-format GRPO trace generator**, a **discrete-event FPM/Mocker simulator** modeling NVIDIA Dynamo's `get_overlap_scores` and `/select_and_reserve` across aggregated and disaggregated (`1P3D`–`3P1D`) pools, and a **unit-tested Rust `dynamo-kv-router` patch** targeting `ai-dynamo/dynamo` (`lib/kv-router`, `dynamo#17439`, `DEP #15457`), validated locally on Windows and calibrated on AIKosh Linux GPUs.
+Project 3 builds a **Mooncake-format GRPO trace generator**, a **discrete-event FPM/prefix-cache simulator** modeling NVIDIA Dynamo's `get_overlap_scores` and `/select_and_reserve` across aggregated and disaggregated (`1P3D`–`3P1D`) pools, and a **standalone Rust scoring module plus proposed `dynamo-kv-router` patch** targeting `ai-dynamo/dynamo` (`lib/kv-router`, `dynamo#17439`, `DEP #15457`). Local simulation and standalone Rust unit tests have been run; live GPU calibration and applying the patch inside the full Dynamo workspace are still pending.
 
 ---
 
@@ -15,14 +15,14 @@ Project 3 builds a **Mooncake-format GRPO trace generator**, a **discrete-event 
 ### Goals
 - **Mooncake GRPO Trace Generator:** Emit standard `kvcache-ai/Mooncake` JSONL traces (`timestamp`, `input_length`, `output_length`, `hash_ids`) plus a companion lifecycle event stream (`step_flush`, `worker_kill`) covering:
   - Group sizes $G \in \{8, 16, 32\}$, shared prefixes of 4K–32K tokens, heavy-tailed completion lengths, and bimodal agentic bursts.
-- **Discrete-Event FPM/Mocker Simulator:**
+- **Discrete-Event FPM/Prefix-Cache Simulator:**
   - Model worker radix-tree KV caches (configurable block size, LRU eviction), continuous batching prefill/decode queues, and atomic `/select_and_reserve` leases + `get_overlap_scores` queries.
   - Implement and ablate routing policies: `round_robin`, `cache_sticky`, `queue_only`, and **`straggler_aware`** (balancing prefix-cache overlap, active queue depth, and remaining group completion pressure).
   - Support disaggregated pool sweeps (`1P3D`, `2P2D`, `3P1D`, plus aggregated baseline) and lifecycle drills (`pause → weight refresh → KV flush → resume → mid-step SIGKILL worker failover`).
   - Output Pareto frontiers of **prefix-hit-rate vs. $p_{99}$ group completion latency**, post-flush TTFT spike (ms), and failover recovery time (s).
 - **Rust `dynamo-kv-router` Patch + AIKosh Bundles:**
   - Clean, unit-tested Rust patch against `ai-dynamo/dynamo` (`lib/kv-router`) implementing the winning straggler-aware scoring rule.
-  - Deterministic `aikosh-5g` (`cargo test`) and `aikosh-20g` (live 2-worker Dynamo + vLLM/SGLang FPM calibration + lifecycle drill) execution scripts.
+  - Prepared `aikosh-5g` (standalone `rustc --test`, then `cargo test` when a Dynamo checkout exists) and `aikosh-20g` (2-worker vLLM sleep/reset/wake timing + SIGKILL health-check drill) execution scripts.
 
 ### Non-Goals
 - Training an actual RL policy or modifying vLLM/SGLang CUDA attention kernels.
@@ -48,9 +48,9 @@ Project 3 builds a **Mooncake-format GRPO trace generator**, a **discrete-event 
 
 | Tier | Environment | Role in P3 | Peak VRAM Budget |
 |---|---|---|---|
-| `local-4050` / `cpu-fallback` | Windows, RTX 4050 6 GB (SM 8.9) | Trace generator, discrete-event FPM/Mocker simulator, P:D & policy Pareto sweeps, `pytest` + `verify_tier.py --tier auto` (run). | `0 MB` GPU (CPU discrete-event; `< 4800 MB` cap) |
+| `local-4050` / `cpu-fallback` | Windows, RTX 4050 6 GB (SM 8.9) | Trace generator, discrete-event FPM/prefix-cache simulator, P:D & policy Pareto sweeps, `pytest` + `verify_tier.py --tier auto` (run). | `0 MB` GPU (CPU discrete-event; `< 4800 MB` cap) |
 | `aikosh-5g` | Linux, A100 MIG `1g.5gb` | Standalone `rustc --test rust/straggler_scoring.rs` ran (2 passed); full `ai-dynamo/dynamo` workspace `cargo test` pending (repo absent on the box). | `< 4200 MB` |
-| `aikosh-20g` / `spot-h100-b200` | Linux, A100 MIG `3g.20gb` / Spot | Live 2-worker Dynamo + vLLM/SGLang calibration (TTFT, TPOT, FPM error %, post-flush spike, SIGKILL failover). Script prepared, not yet executed; no live numbers reported. | `< 18000 MB` (`aikosh-20g`) |
+| `aikosh-20g` / `spot-h100-b200` | Linux, A100 MIG `3g.20gb` / Spot | 2-worker vLLM sleep/reset/wake timing + SIGKILL health check (`scripts/aikosh_20g_live_cal.sh`); full Dynamo/SGLang FPM calibration not yet implemented. Script prepared, not executed; no live numbers reported. | `< 18000 MB` (`aikosh-20g`) |
 
 ---
 
@@ -66,7 +66,7 @@ Project 3 builds a **Mooncake-format GRPO trace generator**, a **discrete-event 
   - **Heavy-tailed completions:** Log-normal / Pareto output lengths to induce realistic stragglers within each group.
   - **Bimodal agentic bursts:** Mixture of short tool-call turns and long reasoning turns, plus synchronous step-boundary `step_flush` events after all $G$ rollouts in a step complete.
 
-### 5.2 Discrete-Event FPM/Mocker Simulator (`src/p3_router/simulator.py`, `fpm.py`, `radix.py`)
+### 5.2 Discrete-Event FPM/Prefix-Cache Simulator (`src/p3_router/simulator.py`, `fpm.py`, `radix.py`)
 - **FPM Analytical Timing Model (`fpm.py`):**
   - Analytical (hand-set defaults, not yet calibrated against live vLLM/SGLang) per-iteration forward-pass latency model:
     - $\text{TTFT} = t_{\text{queue}} + t_{\text{prefill}}(\text{uncached\_tokens}) + t_{\text{kv\_transfer}}$ (non-zero when disaggregated P→D handoff occurs).
@@ -74,10 +74,10 @@ Project 3 builds a **Mooncake-format GRPO trace generator**, a **discrete-event 
 - **Worker & Radix Cache Model (`radix.py`):**
   - Per-worker block-level radix/prefix cache with configurable capacity (`num_gpu_blocks`) and LRU eviction.
   - Exposes `get_overlap_scores(hash_ids)` returning matched block counts per worker, and atomic `select_and_reserve(req, worker_id)` booking active prefill/decode slots and KV blocks.
-  - Supports **aggregated** workers and **disaggregated** `P` (prefill) + `D` (decode) pools (`1P3D`, `2P2D`, `3P1D`) with P→D KV transfer delay.
+  - Supports **aggregated** workers and **disaggregated** `P` (prefill) + `D` (decode) pools (`1P3D`, `2P2D`, `3P1D`) with P-to-D KV transfer delay.
 - **Lifecycle & Fault Injection:**
   - `step_flush`: Pauses ingress, simulates weight-refresh duration $T_{\text{refresh}}$, clears/invalidates stale KV radix blocks across workers, and resumes—capturing post-flush TTFT spike (ms) and radix-tree warm-up convergence.
-  - `worker_kill`: Simulates mid-step `SIGKILL` of a worker, drops its in-flight reservations/cache, triggers failover re-routing of affected requests, and records failover recovery time (s).
+  - `worker_kill`: Simulates mid-step `SIGKILL` of a worker, drops its in-flight reservations/cache, re-dispatches affected requests, and records failover re-dispatch time (SIGKILL to retried prefill start) and failover recovery time (SIGKILL to last retried request finish).
 
 ### 5.3 Straggler-Aware Routing Policy (`src/p3_router/router.py`)
 Policies evaluated under identical traces:
@@ -91,16 +91,16 @@ Policies evaluated under identical traces:
 ### 5.4 Builder Decisions (Locked)
 - **Stateless `group_pressure` in Rust:** `dynamo-kv-router` accepts `group_pressure: Option<f64>` per request in `select_and_reserve` / scoring config rather than maintaining stateful group tables inside `lib/kv-router`.
 - **Disaggregated `1P3D`–`3P1D` ownership:** Two-stage `P` → `D` handoff. `P` workers own prefix radix caches (`get_overlap_scores`) and retain prefix blocks after KV transfer; `D` workers are scheduled by active decode load (`active_seqs` / KV blocks used).
-- **Lifecycle fault semantics:** `step_flush` drains in-flight rollouts at the synchronous GRPO step barrier before pausing, refreshing weights, and flushing KV radix caches. Mid-step `worker_kill` (`SIGKILL`) re-dispatches affected requests to surviving $N-1$ workers (re-prefilling `prompt + generated_so_far`); failover recovery time is measured from `SIGKILL` to re-dispatch completion on healthy workers.
-- **Live `aikosh-20g` target:** Uses **vLLM** (`sleep` / `reset_prefix_cache`) + stock Dynamo for FPM timing calibration and lifecycle drills, while `aikosh-5g` compiles and `cargo test`s the patched `dynamo-kv-router` crate.
+- **Lifecycle fault semantics:** `step_flush` drains in-flight rollouts at the synchronous GRPO step barrier before pausing, refreshing weights, and flushing KV radix caches. Mid-step `worker_kill` (`SIGKILL`) re-dispatches affected requests to surviving $N-1$ workers (re-prefilling `prompt + generated_so_far`); failover re-dispatch time is measured from `SIGKILL` to retried prefill start, and failover recovery time from `SIGKILL` to the last retried request finishing.
+- **Live `aikosh-20g` target:** `scripts/aikosh_20g_live_cal.sh` runs 2 vLLM workers through `sleep` / `reset_prefix_cache` / `wake_up` timing and a SIGKILL health-check drill. Full Dynamo FPM timing calibration is future work. `aikosh-5g` so far ran the standalone Rust unit tests; `cargo test -p dynamo-kv-router` runs once a Dynamo checkout is present.
 
 ### 5.4 Rust `dynamo-kv-router` Patch & Linux Verification (`patches/`, `scripts/`)
 - **Patch (`patches/dynamo-kv-router-straggler.patch`):**
-  - Extends `lib/kv-router` scoring config & selection path (`select_and_reserve` / `RouterConfig`) with optional `group_pressure` and `straggler_aware` weights, preserving backward compatibility when `group_pressure == 0.0`.
-  - Includes Rust `#[cfg(test)]` unit tests verifying cache-vs-queue trade-off, high `group_pressure` straggler avoidance, and zero-pressure equivalence to default scoring.
+  - Extends `lib/kv-router` scoring config & selection path (`select_and_reserve` / `RouterConfig`) with optional `group_pressure` and `straggler_aware` weights, preserving backward compatibility when `group_pressure == 0.0`. The patch wires in the standalone module; it has not been compiled inside the full Dynamo workspace yet.
+  - `rust/straggler_scoring.rs` includes two `#[cfg(test)]` unit tests (cache affinity at group start vs. queue at tail; zero-pressure equivalence to default scoring).
 - **Remote Tier Scripts:**
-  - `scripts/aikosh_5g_rust_test.sh`: Clones `ai-dynamo/dynamo` at pinned commit, applies patch, runs `cargo test -p dynamo-kv-router` with `GPU_TIER=aikosh-5g MAX_VRAM_MB=4200`.
-  - `scripts/aikosh_20g_live_cal.sh`: Launches 2-worker Dynamo + vLLM/SGLang (`GPU_TIER=aikosh-20g MAX_VRAM_MB=18000`), replays a Mooncake GRPO slice, runs `pause → weight refresh → KV flush → resume` + `SIGKILL` drill, and computes FPM-vs-live calibration error (%).
+  - `scripts/aikosh_5g_rust_test.sh`: Runs standalone `rustc --test rust/straggler_scoring.rs`; if a Dynamo checkout exists at `$DYNAMO_DIR`, copies the module into `lib/kv-router` and runs `cargo test -p dynamo-kv-router` with `GPU_TIER=aikosh-5g MAX_VRAM_MB=4200`.
+  - `scripts/aikosh_20g_live_cal.sh`: Launches 2 vLLM workers (`GPU_TIER=aikosh-20g MAX_VRAM_MB=18000`), times `sleep` / `reset_prefix_cache` / `wake_up`, and runs a SIGKILL worker health-check drill. It does not yet run Dynamo or compute FPM-vs-live calibration error.
 
 ---
 

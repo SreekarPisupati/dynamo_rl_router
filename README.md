@@ -81,8 +81,9 @@ Other drills:
 - `patches/dynamo-kv-router-straggler.patch` is a proposed diff for `lib/kv-router`. It was
   **not** compiled inside the full `ai-dynamo/dynamo` workspace (the repo was not present on
   that box), so I am not claiming a passing `cargo test -p dynamo-kv-router`.
-- `scripts/aikosh_20g_live_cal.sh` is ready for live vLLM + prefix-cache calibration and the
-  SIGKILL drill, but it has **not** been run. No live GPU/latency numbers are reported here.
+- `scripts/aikosh_20g_live_cal.sh` is prepared for a 2-worker vLLM sleep/reset/wake timing and
+  SIGKILL health-check drill, but it has **not** been run; live FPM calibration is still
+  pending. No live GPU/latency numbers are reported here.
 
 ## Reproduce
 

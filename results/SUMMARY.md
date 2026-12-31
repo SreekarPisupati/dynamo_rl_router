@@ -1,6 +1,6 @@
 # P3 Simulation & Pareto Sweep Summary
 
-> **Evidence Tag:** All numbers below are **Analytical/Simulated** (local discrete-event FPM/Mocker, 5 seeds, median across seeds for latency). Live GPU calibration lives in scripts/aikosh_20g_live_cal.sh and has not been run yet.
+> **Evidence Tag:** All numbers below are **Analytical/Simulated** (local discrete-event FPM/prefix-cache simulator, 5 seeds, median across seeds for latency). Live GPU FPM calibration is pending; scripts/aikosh_20g_live_cal.sh holds an unrun 2-worker vLLM lifecycle/SIGKILL script.
 
 ## Headline results
 

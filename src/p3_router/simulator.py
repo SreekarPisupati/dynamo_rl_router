@@ -1,4 +1,4 @@
-"""Discrete-event FPM/Mocker simulator for GRPO rollouts, P:D pools, and fault drills."""
+"""Discrete-event FPM/prefix-cache simulator for GRPO rollouts, P:D pools, and fault drills."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ class PoolTopology:
 
 @dataclass(frozen=True)
 class SimulatorConfig:
-    """Configuration for the discrete-event FPM/Mocker simulator."""
+    """Configuration for the discrete-event FPM/prefix-cache simulator."""
 
     num_workers: int = 4
     capacity_blocks_per_worker: int = 512
