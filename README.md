@@ -1,14 +1,15 @@
 # P3: Dynamo KV-Aware RL Rollout Router & Stale-Prefix Simulator
 
 A discrete-event simulator and routing-policy testbed for the GRPO rollout problem in
-`ai-dynamo/dynamo` (`lib/kv-router`, #17439, DEP #15457): prefix-cache affinity vs queue-depth
+`ai-dynamo/dynamo` (`lib/router/kv-router`, #17439, DEP #15457; upstream moved the crate under
+`lib/router/`): prefix-cache affinity vs queue-depth
 balance, P:D disaggregation, and step-boundary KV invalidation.
 
 I built this because in group-based RL every group step waits for its slowest rollout, so a
 router that maximizes prefix hits can still lose badly if it piles a whole group onto one
 worker. The repo gives a reproducible Mooncake-format trace, a radix-cache + FPM latency
 simulator, four routing policies, lifecycle drills, and a Rust scoring function proposed for
-`lib/kv-router`.
+`lib/router/kv-router`.
 
 ## What is in the repo
 
@@ -25,7 +26,7 @@ simulator, four routing policies, lifecycle drills, and a Rust scoring function 
   `lifecycle_drills.json`, and `SUMMARY.md`.
 - `scripts/plot_results.py` - redraws the figures under `results/figures/`.
 - `rust/straggler_scoring.rs` and `patches/dynamo-kv-router-straggler.patch` - the scoring
-  function + two unit tests, and a proposed patch against `lib/kv-router`.
+  function + two unit tests, and a proposed patch against `lib/router/kv-router`.
 - `scripts/aikosh_5g_rust_test.sh`, `scripts/aikosh_20g_live_cal.sh` - Linux tier bundles.
 
 ## Results (Analytical/Simulated)
@@ -73,14 +74,20 @@ Other drills:
 - The practical conclusion is that cache affinity needs a tail-pressure cap, not that the
   specific weighted score in `router.py` is optimal on every trace.
 
-## Rust module and AIKosh status
+## Rust module and workspace status
 
 - `rust/straggler_scoring.rs` mirrors the Python scoring rule and compiles standalone with
   `rustc --test`; the run log in `results/aikosh_5g/p3_rust_test.log` shows `2 passed`
   on `aikosh-5g`.
-- `patches/dynamo-kv-router-straggler.patch` is a proposed diff for `lib/kv-router`. It was
-  **not** compiled inside the full `ai-dynamo/dynamo` workspace (the repo was not present on
-  that box), so I am not claiming a passing `cargo test -p dynamo-kv-router`.
+- I also applied `patches/dynamo-kv-router-straggler.patch` to a shallow clone of
+  `ai-dynamo/dynamo` (`5386f0b`, where the crate lives at `lib/router/kv-router`) in WSL2
+  Ubuntu 24.04 with Rust 1.96.1. The patch adds the module and re-exports
+  `select_straggler_aware_worker`, `StragglerRouterConfig`, and `WorkerScoreInput` from
+  `dynamo-kv-router`; it does not yet wire the scoring function into the live
+  `select_and_reserve` request path. `git apply --check` passed and
+  `cargo test -p dynamo-kv-router --lib` passed **160 tests** (including the 2
+  `straggler_scoring` tests; a targeted rerun filtered out the other 158). Log:
+  `results/local_wsl/p3_rust_test.log`.
 - `scripts/aikosh_20g_live_cal.sh` is prepared for a 2-worker vLLM sleep/reset/wake timing and
   SIGKILL health-check drill, but it has **not** been run; live FPM calibration is still
   pending. No live GPU/latency numbers are reported here.
@@ -93,6 +100,15 @@ $env:PYTHONPATH="src"; python -m p3_router.sweep --out-dir results --seed 42 --s
 python scripts/plot_results.py                       # needs matplotlib
 ```
 
+Rust:
+```bash
+rustc --test -O rust/straggler_scoring.rs -o /tmp/straggler_scoring_test && /tmp/straggler_scoring_test
+# with an ai-dynamo/dynamo checkout at the pinned commit:
+git -C "$DYNAMO_DIR" apply --check "$PWD/patches/dynamo-kv-router-straggler.patch"
+git -C "$DYNAMO_DIR" apply "$PWD/patches/dynamo-kv-router-straggler.patch"
+cargo test --manifest-path "$DYNAMO_DIR/Cargo.toml" -p dynamo-kv-router --lib
+```
+
 ## Figures
 
 - `results/figures/p3_pareto_topology.png` - p99 group latency by policy/topology for both
@@ -102,6 +118,6 @@ python scripts/plot_results.py                       # needs matplotlib
 
 ## References
 
-- `ai-dynamo/dynamo` `lib/kv-router` (`get_overlap_scores`, `/select_and_reserve`, #17439, DEP #15457)
+- `ai-dynamo/dynamo` `lib/router/kv-router` (`get_overlap_scores`, `/select_and_reserve`, #17439, DEP #15457)
 - `kvcache-ai/Mooncake` JSONL trace schema
 - `docs/SPEC.md` for the design contract and `docs/PLAN.md` for the original build plan.

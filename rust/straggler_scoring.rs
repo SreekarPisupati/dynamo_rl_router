@@ -1,4 +1,4 @@
-//! Straggler-aware KV scoring extension for NVIDIA Dynamo `lib/kv-router`.
+//! Straggler-aware KV scoring extension for NVIDIA Dynamo `lib/router/kv-router`.
 //!
 //! Balances `get_overlap_scores` prefix cache savings against excess worker queue load
 //! and stateless per-request `group_pressure` ($P_{\text{tail}}(g) \in [0, 1]$).

@@ -1,0 +1,44 @@
+# Local WSL2 Rust + full ai-dynamo/dynamo workspace verification
+captured_utc: 2026-12-31T20:22:46Z
+distro: Ubuntu 24.04.2 LTS
+kernel: 6.6.87.2-microsoft-standard-WSL2
+rustc: rustc 1.96.1 (31fca3adb 2026-06-26)
+cargo: cargo 1.96.1 (356927216 2026-06-26)
+dynamo_commit: 5386f0b4a176f91b5bf8b94ee96afe0a4f1f5040 test(recipes): cover Qwen3-32B-FP8 vLLM disagg decode mode (NVBug 6939247) (#19943)
+kv_router_path: lib/router/kv-router (upstream moved from lib/kv-router)
+crate_version: 1.9.0
+
+$ rustc --test -O rust/straggler_scoring.rs
+
+running 2 tests
+test tests::test_cache_affinity_wins_at_group_start_and_queue_wins_at_tail ... ok
+test tests::test_zero_or_none_group_pressure_equivalence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+$ git apply --check patches/dynamo-kv-router-straggler.patch
+apply check: ok
+
+$ cargo test -p dynamo-kv-router --lib
+test tracking_hash::tests::key_loading_rejects_missing_and_malformed_files_without_exposing_bytes ... ok
+test scheduling::queue_yaml_tests::mixed_classes_recheck_capacity_after_each_admission ... ok
+test scheduling::queue_yaml_tests::direct_release_wakes_queued_and_mixed_classes_with_full_admission_channel ... ok
+test scheduling::queue_yaml_tests::class_local_limit_rejection_is_typed_and_not_overload ... ok
+test scheduling::queue_yaml_tests::policy_classes_apply_independent_thresholds_and_preserve_backlog_order ... ok
+test scheduling::queue_yaml_tests::per_worker_limit_tracks_discovered_worker_count_without_evicting ... ok
+test scheduling::policy_queue_tests::exact_lane_head_index_checks_each_blocked_lane_once ... ok
+
+test result: ok. 160 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+cargo_test_exit: 0
+
+$ cargo test -p dynamo-kv-router --lib straggler_scoring
+     Running unittests src/lib.rs (target/debug/deps/dynamo_kv_router-35f4d903f332ed6b)
+
+running 2 tests
+test straggler_scoring::tests::test_zero_or_none_group_pressure_equivalence ... ok
+test straggler_scoring::tests::test_cache_affinity_wins_at_group_start_and_queue_wins_at_tail ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 158 filtered out; finished in 0.00s
+

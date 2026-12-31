@@ -1,4 +1,4 @@
-"""KV-aware and straggler-aware routing policies matching Dynamo lib/kv-router."""
+"""KV-aware and straggler-aware routing policies matching Dynamo lib/router/kv-router."""
 
 from __future__ import annotations
 
