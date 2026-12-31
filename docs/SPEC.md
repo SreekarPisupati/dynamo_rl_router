@@ -39,7 +39,7 @@ Project 3 builds a **Mooncake-format GRPO trace generator**, a **discrete-event 
 
 | Approach | Summary | Trade-offs | Decision |
 |---|---|---|---|
-| **1. Python-first local simulator + Rust patch/bundle for Linux** | Build Mooncake trace gen, discrete-event FPM/Mocker simulator, ablations, and `pytest` suite natively in Python on Windows; deliver a clean Rust `dynamo-kv-router` patch + `cargo test` / live vLLM+SGLang bundles for `aikosh-5g` / `aikosh-20g`. | Zero Windows build friction; fast local iteration & Pareto sweeps; Rust `cargo test` runs on `aikosh-5g` Linux. | **Selected** |
+| **1. Python-first local simulator + Rust patch/bundle for Linux** | Build Mooncake trace gen, discrete-event FPM/prefix-cache simulator, ablations, and `pytest` suite natively in Python on Windows; deliver a standalone Rust scoring module + proposed `dynamo-kv-router` patch with AIKosh scripts (`aikosh-5g` standalone `rustc --test` run; live vLLM script unrun). | Zero Windows build friction; fast local iteration & Pareto sweeps; standalone Rust unit tests passed on `aikosh-5g` Linux. | **Selected** |
 | **2. Rust-first on Windows** | Install `rustup` on Windows, clone `ai-dynamo/dynamo`, and build `dynamo-kv-router` + `dynamo-mocker` natively on Windows first. | Exercises Rust types locally, but risks Windows C-binding / Linux-crate friction in Dynamo's workspace before any trace/sweep results exist. | Rejected |
 
 ---
@@ -118,4 +118,4 @@ Policies evaluated under identical traces:
 ## 7. Left to the Builder
 - Exact package layout under `c:\dev\p3-dynamo-rl-router` (`pyproject.toml`, `src/p3_router/`, `tests/`, `patches/`, `scripts/`).
 - Hyperparameter grid defaults for $(\lambda_{\text{cache}}, \lambda_{\text{queue}}, \lambda_{\text{group}})$ in the Pareto sweep.
-- Exact pinned commit SHA of `ai-dynamo/dynamo` for the Rust patch (verified at patch-authoring time).
+- Pinned `ai-dynamo/dynamo` commit SHA to use when applying the Rust patch and running `cargo test`.
