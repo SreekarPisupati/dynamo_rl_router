@@ -7,7 +7,12 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class FpmConfig:
-    """Analytical FPM timing parameters (calibrated against vLLM/SGLang on aikosh-20g)."""
+    """Analytical FPM timing parameters.
+
+    These are hand-set defaults, NOT calibrated against live vLLM/SGLang. The
+    calibration bundle lives in scripts/aikosh_20g_live_cal.sh; every reported
+    number stays tagged Analytical/Simulated until that has been run.
+    """
 
     prefill_base_ms: float = 8.0
     prefill_ms_per_1k_tokens: float = 11.5

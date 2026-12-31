@@ -1,10 +1,86 @@
 {
   "tag": "Analytical/Simulated",
+  "seed_count": 5,
+  "seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
   "step_flush_count": 1,
-  "step_flush_spike_ms": 112.2,
+  "step_flush_spike_ms": 102.6,
   "sigkill_failover_events": 1,
-  "sigkill_failover_recovery_s": 0.25,
-  "agg4_cache_sticky_p99_ms": 1228735.2,
-  "agg4_straggler_aware_p99_ms": 654735.6,
-  "p99_reduction_pct": 46.71
+  "sigkill_failover_redispatch_s": 0.288,
+  "sigkill_failover_recovery_s": 67.858,
+  "failover_completed_requests": [
+    128,
+    128,
+    128,
+    128,
+    128
+  ],
+  "failover_expected_requests": [
+    128,
+    128,
+    128,
+    128,
+    128
+  ],
+  "agg4_cache_sticky_p99_ms": 1342089.47,
+  "agg4_straggler_aware_p99_ms": 786645.21,
+  "agg4_queue_only_p99_ms": 756016.51,
+  "p99_reduction_pct": 41.39,
+  "agg4_slow_cache_sticky_p99_ms": 2588898.81,
+  "agg4_slow_straggler_aware_p99_ms": 929066.4,
+  "agg4_slow_queue_only_p99_ms": 903798.2,
+  "slow_p99_reduction_pct": 64.11,
+  "homog_vs_sticky": {
+    "baseline_p99_ms": 1342089.47,
+    "candidate_p99_ms": 786645.21,
+    "reduction_pct": 41.39
+  },
+  "slow_vs_sticky": {
+    "baseline_p99_ms": 2588898.81,
+    "candidate_p99_ms": 929066.4,
+    "reduction_pct": 64.11
+  },
+  "lambda_group_sweep": [
+    {
+      "lambda_group": 0.2,
+      "prefix_hit_rate": 0.8228,
+      "mean_ttft_ms": 650.06,
+      "p99_ttft_ms": 1689.342,
+      "mean_tpot_ms": 108.676,
+      "p50_group_latency_ms": 108152.69,
+      "p99_group_latency_ms": 782543.36
+    },
+    {
+      "lambda_group": 0.5,
+      "prefix_hit_rate": 0.8103,
+      "mean_ttft_ms": 679.002,
+      "p99_ttft_ms": 1753.216,
+      "mean_tpot_ms": 108.516,
+      "p50_group_latency_ms": 105415.71,
+      "p99_group_latency_ms": 792495.19
+    },
+    {
+      "lambda_group": 1.2,
+      "prefix_hit_rate": 0.8103,
+      "mean_ttft_ms": 677.984,
+      "p99_ttft_ms": 1752.432,
+      "mean_tpot_ms": 108.52,
+      "p50_group_latency_ms": 103782.91,
+      "p99_group_latency_ms": 782810.32
+    },
+    {
+      "lambda_group": 2.0,
+      "prefix_hit_rate": 0.8104,
+      "mean_ttft_ms": 677.14,
+      "p99_ttft_ms": 1752.348,
+      "mean_tpot_ms": 108.526,
+      "p50_group_latency_ms": 103437.13,
+      "p99_group_latency_ms": 781446.96
+    }
+  ]
 }

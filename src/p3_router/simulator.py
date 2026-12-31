@@ -39,6 +39,9 @@ class SimulatorConfig:
     topology: PoolTopology = field(default_factory=PoolTopology)
     fpm: FpmConfig = field(default_factory=FpmConfig)
     failover_detect_ms: float = 250.0
+    # Per-worker throughput multipliers in worker_id order (e.g. (0.6, 1, 1, 1) for one
+    # slow straggler worker). Empty means all workers at 1.0.
+    worker_speeds: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -57,15 +60,18 @@ class SimulationResult:
     flush_count: int
     post_flush_ttft_spike_ms: float
     failover_events: int
+    failover_redispatch_s: float
     failover_recovery_s: float
+    failover_detect_ms: float
 
 
 @dataclass
 class _WorkerState:
     worker_id: int
     role: str  # "agg", "P", "D"
+    speed: float = 1.0
     alive: bool = True
-    prefill_busy_until_ms: float = 0.0
+    prefill_slots_free_at_ms: list[float] = field(default_factory=list)
     active_decode_seqs: int = 0
     active_decode_kv_tokens: int = 0
     reserved_requests: set[str] = field(default_factory=set)
@@ -73,6 +79,7 @@ class _WorkerState:
 
 @dataclass
 class _InFlightRequest:
+    flight_id: int
     req: RolloutRequest
     prefill_worker: int
     decode_worker: int
@@ -101,18 +108,54 @@ def simulate_trace(
     cfg: SimulatorConfig,
 ) -> SimulationResult:
     """Run discrete-event simulation over Mooncake GRPO requests and lifecycle events."""
+    if cfg.max_prefill_concurrency < 1:
+        raise ValueError("max_prefill_concurrency must be >= 1")
     if cfg.topology.is_disaggregated:
         total_w = cfg.topology.prefill_workers + cfg.topology.decode_workers
-        workers: dict[int, _WorkerState] = {}
-        for i in range(cfg.topology.prefill_workers):
-            workers[i] = _WorkerState(worker_id=i, role="P")
-        for j in range(cfg.topology.decode_workers):
-            wid = cfg.topology.prefill_workers + j
-            workers[wid] = _WorkerState(worker_id=wid, role="D")
-        topo_label = f"{cfg.topology.prefill_workers}P{cfg.topology.decode_workers}D"
     else:
         total_w = cfg.num_workers
-        workers = {i: _WorkerState(worker_id=i, role="agg") for i in range(total_w)}
+    if cfg.worker_speeds and len(cfg.worker_speeds) < total_w:
+        raise ValueError(
+            f"worker_speeds needs >= {total_w} entries, got {len(cfg.worker_speeds)}"
+        )
+    def speed_for(wid: int) -> float:
+        if not cfg.worker_speeds:
+            return 1.0
+        value = float(cfg.worker_speeds[wid])
+        if value <= 0.0:
+            raise ValueError("worker speeds must be positive")
+        return value
+
+    if cfg.topology.is_disaggregated:
+        workers: dict[int, _WorkerState] = {}
+        for i in range(cfg.topology.prefill_workers):
+            workers[i] = _WorkerState(
+                worker_id=i,
+                role="P",
+                speed=speed_for(i),
+                prefill_slots_free_at_ms=[0.0] * cfg.max_prefill_concurrency,
+            )
+        for j in range(cfg.topology.decode_workers):
+            wid = cfg.topology.prefill_workers + j
+            workers[wid] = _WorkerState(
+                worker_id=wid,
+                role="D",
+                speed=speed_for(wid),
+                # Decode workers keep prefill slots so they can take over as a
+                # fallback prefill worker if every P worker is killed.
+                prefill_slots_free_at_ms=[0.0] * cfg.max_prefill_concurrency,
+            )
+        topo_label = f"{cfg.topology.prefill_workers}P{cfg.topology.decode_workers}D"
+    else:
+        workers = {
+            i: _WorkerState(
+                worker_id=i,
+                role="agg",
+                speed=speed_for(i),
+                prefill_slots_free_at_ms=[0.0] * cfg.max_prefill_concurrency,
+            )
+            for i in range(total_w)
+        }
         topo_label = f"agg-{total_w}"
 
     radix = RadixClusterIndex(
@@ -161,7 +204,11 @@ def simulate_trace(
     total_cached_tokens = 0
     flush_count = 0
     failover_events = 0
-    failover_recoveries_ms: list[float] = []
+    failover_kill_ts: dict[int, float] = {}
+    failover_last_redispatch: dict[int, float] = {}
+    failover_last_finish: dict[int, float] = {}
+    failover_retry: dict[tuple[str, int], int] = {}
+    flight_seq = 0
 
     post_flush_window_remaining = 0
     pause_until_ms = 0.0
@@ -174,8 +221,9 @@ def simulate_trace(
         now_ms: float,
         extra_prompt_tokens: int = 0,
         remaining_output_tokens: int | None = None,
-    ) -> None:
-        nonlocal seq, total_prompt_tokens, total_cached_tokens, post_flush_window_remaining
+    ) -> _InFlightRequest:
+        nonlocal seq, flight_seq, total_prompt_tokens, total_cached_tokens
+        nonlocal post_flush_window_remaining
 
         effective_now = max(now_ms, pause_until_ms)
         if req.group_id not in group_arrival:
@@ -196,17 +244,16 @@ def simulate_trace(
         overlap = radix.get_overlap_scores(req.hash_ids, active_workers=p_ids)
         queue_norm = {
             w: (
-                max(0.0, workers[w].prefill_busy_until_ms - effective_now) / 150.0
+                max(0.0, min(workers[w].prefill_slots_free_at_ms) - effective_now) / 150.0
                 + workers[w].active_decode_seqs / 6.0
             )
             for w in p_ids
         }
         g_tot = max(1, group_total[req.group_id])
-        p_tail = min(
-            1.0,
-            0.5 * (group_dispatched[req.group_id] / g_tot)
-            + 0.5 * (group_finished[req.group_id] / g_tot),
-        )
+        # Tail pressure rises as the group fills up: the last arrivals can decide
+        # whether one worker becomes the group's straggler, so queue balance
+        # grows in weight while early arrivals still prefer a warm cache.
+        p_tail = min(1.0, group_dispatched[req.group_id] / g_tot)
         p_wid = router.select_worker(
             overlap_blocks=overlap,
             total_blocks=len(req.hash_ids),
@@ -218,7 +265,11 @@ def simulate_trace(
         if cfg.topology.is_disaggregated:
             d_wid = min(
                 d_ids,
-                key=lambda w: (workers[w].active_decode_seqs, workers[w].active_decode_kv_tokens, w),
+                key=lambda w: (
+                    (workers[w].active_decode_seqs + 1) / workers[w].speed,
+                    workers[w].active_decode_kv_tokens,
+                    w,
+                ),
             )
         else:
             d_wid = p_wid
@@ -234,19 +285,27 @@ def simulate_trace(
         total_prompt_tokens += prompt_tokens
         total_cached_tokens += cached_tokens
 
-        prefill_start = max(effective_now, p_state.prefill_busy_until_ms)
+        slots = p_state.prefill_slots_free_at_ms
+        slot_idx = min(range(len(slots)), key=lambda i: slots[i])
+        prefill_start = max(effective_now, slots[slot_idx])
         queue_wait = prefill_start - effective_now
-        prefill_dur = fpm.prefill_ms(
-            uncached_tokens=uncached_tokens,
-            active_prefill_tokens=0 if queue_wait == 0 else 2048,
+        other_active = sum(
+            1 for i, free_at in enumerate(slots) if i != slot_idx and free_at > prefill_start
         )
+        prefill_dur = (
+            fpm.prefill_ms(
+                uncached_tokens=uncached_tokens,
+                active_prefill_tokens=other_active * 2048,
+            )
+            / p_state.speed
+        )
+        slots[slot_idx] = prefill_start + prefill_dur
         kv_xfer = fpm.kv_transfer_ms(prompt_tokens) if p_wid != d_wid else 0.0
         ttft = queue_wait + prefill_dur + kv_xfer
         first_tok = effective_now + ttft
 
         # Retain prefix blocks in P worker radix cache
         radix.insert(p_wid, req.hash_ids, now_ms=first_tok)
-        p_state.prefill_busy_until_ms = prefill_start + prefill_dur
 
         out_tokens = (
             remaining_output_tokens if remaining_output_tokens is not None else req.output_length
@@ -255,9 +314,12 @@ def simulate_trace(
         d_state.active_decode_kv_tokens += prompt_tokens + out_tokens
         d_state.reserved_requests.add(req.request_id)
 
-        tpot = fpm.tpot_ms(
-            active_seqs=d_state.active_decode_seqs,
-            active_kv_tokens=d_state.active_decode_kv_tokens,
+        tpot = (
+            fpm.tpot_ms(
+                active_seqs=d_state.active_decode_seqs,
+                active_kv_tokens=d_state.active_decode_kv_tokens,
+            )
+            / d_state.speed
         )
         finish_ms = first_tok + out_tokens * tpot
 
@@ -265,7 +327,9 @@ def simulate_trace(
         if is_post_flush:
             post_flush_window_remaining -= 1
 
+        flight_seq += 1
         flight = _InFlightRequest(
+            flight_id=flight_seq,
             req=req,
             prefill_worker=p_wid,
             decode_worker=d_wid,
@@ -280,8 +344,9 @@ def simulate_trace(
             is_post_flush=is_post_flush,
         )
         in_flight[req.request_id] = flight
-        heapq.heappush(pq, (finish_ms, seq, "finish", req.request_id))
+        heapq.heappush(pq, (finish_ms, seq, "finish", (req.request_id, flight.flight_id)))
         seq += 1
+        return flight
 
     while pq:
         now_ms, _, kind, payload = heapq.heappop(pq)
@@ -294,16 +359,26 @@ def simulate_trace(
             _dispatch_request(req, now_ms=now_ms)
 
         elif kind == "finish":
-            req_id = payload  # type: ignore[assignment]
-            flight = in_flight.pop(req_id, None)
-            if flight is None:
-                continue  # Cancelled due to worker_kill and already re-dispatched
+            req_id, flight_id = payload  # type: ignore[misc]
+            flight = in_flight.get(req_id)
+            if flight is None or flight.flight_id != flight_id:
+                continue  # Stale finish from a flight cancelled by worker_kill
+            in_flight.pop(req_id, None)
             d_state = workers[flight.decode_worker]
             d_state.active_decode_seqs = max(0, d_state.active_decode_seqs - 1)
             d_state.active_decode_kv_tokens = max(
-                0, d_state.active_decode_kv_tokens - (flight.req.input_length + flight.req.output_length)
+                0,
+                d_state.active_decode_kv_tokens
+                - (flight.req.input_length + flight.req.output_length),
             )
             d_state.reserved_requests.discard(req_id)
+
+            retry_key = (req_id, flight_id)
+            if retry_key in failover_retry:
+                kid = failover_retry.pop(retry_key)
+                failover_last_finish[kid] = max(
+                    failover_last_finish.get(kid, 0.0), float(now_ms)
+                )
 
             ttfts.append(flight.ttft_ms)
             tpots.append(flight.tpot_ms)
@@ -348,6 +423,8 @@ def simulate_trace(
             wid = evt.worker_id if evt.worker_id is not None else 0
             if wid in workers and workers[wid].alive:
                 failover_events += 1
+                kid = failover_events
+                failover_kill_ts[kid] = float(now_ms)
                 workers[wid].alive = False
                 radix.flush_worker(wid)
 
@@ -360,6 +437,11 @@ def simulate_trace(
                     in_flight.pop(f.req.request_id, None)
                     d_old = workers[f.decode_worker]
                     d_old.active_decode_seqs = max(0, d_old.active_decode_seqs - 1)
+                    d_old.active_decode_kv_tokens = max(
+                        0,
+                        d_old.active_decode_kv_tokens
+                        - (f.req.input_length + f.req.output_length),
+                    )
                     d_old.reserved_requests.discard(f.req.request_id)
 
                     # Estimate generated tokens so far and re-prefill prompt + generated_so_far
@@ -369,26 +451,34 @@ def simulate_trace(
                         max(0, int(elapsed_decode / max(1e-3, f.tpot_ms))),
                     )
                     rem_out = max(1, f.req.output_length - gen_so_far)
-                    _dispatch_request(
+                    new_flight = _dispatch_request(
                         f.req,
                         now_ms=now_ms + cfg.failover_detect_ms,
                         extra_prompt_tokens=gen_so_far,
                         remaining_output_tokens=rem_out,
                     )
-                failover_recoveries_ms.append(cfg.failover_detect_ms)
+                    failover_retry[(f.req.request_id, new_flight.flight_id)] = kid
+                    failover_last_redispatch[kid] = max(
+                        failover_last_redispatch.get(kid, 0.0), float(new_flight.prefill_start_ms)
+                    )
 
     group_latencies = [
         group_last_finish[gid] - group_arrival[gid]
         for gid in group_last_finish
         if gid in group_arrival
     ]
-    baseline_warm = (
-        sum(warm_prefills) / len(warm_prefills) if warm_prefills else 0.0
-    )
-    post_flush_peak = (
-        max(post_flush_prefills) if post_flush_prefills else baseline_warm
-    )
+    baseline_warm = sum(warm_prefills) / len(warm_prefills) if warm_prefills else 0.0
+    post_flush_peak = max(post_flush_prefills) if post_flush_prefills else baseline_warm
     spike_ms = max(0.0, post_flush_peak - baseline_warm)
+
+    recovery_ms: list[float] = []
+    redispatch_ms: list[float] = []
+    for kid, kill_ts in failover_kill_ts.items():
+        if kid in failover_last_finish:
+            recovery_ms.append(max(0.0, failover_last_finish[kid] - kill_ts))
+            redispatch_ms.append(max(0.0, failover_last_redispatch.get(kid, kill_ts) - kill_ts))
+    mean_recovery_ms = sum(recovery_ms) / len(recovery_ms) if recovery_ms else 0.0
+    mean_redispatch_ms = sum(redispatch_ms) / len(redispatch_ms) if redispatch_ms else 0.0
 
     return SimulationResult(
         policy=cfg.policy.value,
@@ -403,7 +493,7 @@ def simulate_trace(
         flush_count=flush_count,
         post_flush_ttft_spike_ms=spike_ms,
         failover_events=failover_events,
-        failover_recovery_s=(sum(failover_recoveries_ms) / max(1, len(failover_recoveries_ms))) / 1000.0
-        if failover_recoveries_ms
-        else 0.0,
+        failover_redispatch_s=mean_redispatch_ms / 1000.0,
+        failover_recovery_s=mean_recovery_ms / 1000.0,
+        failover_detect_ms=float(cfg.failover_detect_ms),
     )
