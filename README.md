@@ -31,9 +31,9 @@ simulator, four routing policies, lifecycle drills, and a Rust scoring function 
 ## Results (Analytical/Simulated)
 
 Everything in this section comes from the local discrete-event simulator, 5 seeds (42-46),
-median across seeds for latency. FPM constants are hand-set analytical defaults and are **not**
-calibrated against live vLLM/SGLang yet. Files: `results/SUMMARY.md`,
-`results/policy_summary.csv`, `results/lifecycle_drills.json`.
+mean across seeds for prefix-hit rate and TTFT, median for p99 group latency. FPM constants are
+hand-set analytical defaults and are **not** calibrated against live vLLM/SGLang yet. Files:
+`results/SUMMARY.md`, `results/policy_summary.csv`, `results/lifecycle_drills.json`.
 
 Trace: 3 steps x 6 groups x 16 rollouts = 288 requests, 8K-16K shared prefix tokens, Pareto
 heavy-tailed outputs (up to 4096 tokens, 35% agentic burst), 4 workers, 512-token blocks.
